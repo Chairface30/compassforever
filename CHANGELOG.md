@@ -1,5 +1,24 @@
 # Changelog
 
+## Compass Forever v1.14 (2026-12-20)
+
+- **Much lighter after login.** Reading the continent's walking paths in
+  the background after you log in or `/reload` takes about a sixth of the
+  time it used to, with no long stutters (it could hold a frame for 60 ms
+  or more) and about half the memory. Walls, zone lines and ledges are
+  now looked up piece by piece instead of whole, and the work stops for
+  the next frame as soon as its share of the frame is used. The paths
+  found are the same as before.
+
+- **Standard-size minimap button.** The minimap button is back to the
+  usual LibDBIcon size, like other addons' buttons, instead of one and a
+  half times it.
+
+- **Grim Batol clears.** In the Wetlands, Grim Batol stayed on the list
+  after it was done in the Legacy achievement: Forever's redrawn map has
+  no piece for it, so the map never showed it uncovered. Its Legacy
+  criterion alone now decides.
+
 ## Compass Forever v1.13 (2026-11-23)
 
 - **Works with OpenMap.** On OpenMap's stitched world map the area
