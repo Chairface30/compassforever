@@ -59,27 +59,6 @@ function ns.SetupMinimap()
         OnTooltipShow = Tooltip,
     })
     icon:Register(NAME, ns.launcher, ns.db.minimap)
-    -- One and a half times the usual size: the button, its ring, background and arrow, each
-    -- from the size and spot LibDBIcon gave it, so they still line up. (A
-    -- scaled button would sit farther out, off the minimap's edge.)
-    local GROW = 1.5
-    local button = icon:GetMinimapButton(NAME)
-    if button and not button.enlarged then
-        button.enlarged = true
-        local w, h = button:GetSize()
-        button:SetSize(w * GROW, h * GROW)
-        for _, region in ipairs({ button.border, button.background, button.icon }) do
-            if region then
-                local rw, rh = region:GetSize()
-                region:SetSize(rw * GROW, rh * GROW)
-                local point, rel, relPoint, x, y = region:GetPoint(1)
-                if point then
-                    region:ClearAllPoints()
-                    region:SetPoint(point, rel, relPoint, (x or 0) * GROW, (y or 0) * GROW)
-                end
-            end
-        end
-    end
     ns.TurnMinimapArrow()
 end
 
