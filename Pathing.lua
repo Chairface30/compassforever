@@ -356,15 +356,46 @@ end
 
 -- Can one step be walked on the continent's grid? true, false, or nil off
 -- every map. Between two maps that don't overlap, taken as walkable.
+-- The continent's grids that reach into each lookup square, in
+-- ContinentGrids order: a step only asks the few near it, not every zone's.
+local gridsAt = {}
+local NO_GRIDS = {}
+local function GridsAt(c, i, j)
+    local at = gridsAt[c]
+    if not at then
+        at = {}
+        for _, g in ipairs(ContinentGrids(c)) do
+            for si = math.floor(g.gx / CELL), math.floor((g.gx + g.nx - 1) / CELL) do
+                for sj = math.floor(g.gy / CELL), math.floor((g.gy + g.ny - 1) / CELL) do
+                    local key = si * 65536 + sj
+                    local list = at[key]
+                    if not list then
+                        list = {}
+                        at[key] = list
+                    end
+                    list[#list + 1] = g
+                end
+            end
+        end
+        gridsAt[c] = at
+    end
+    return at[math.floor(i / CELL) * 65536 + math.floor(j / CELL)] or NO_GRIDS
+end
+
 local function StepOK(c, i, j, di, dj)
-    local list = ContinentGrids(c)
-    for _, g in ipairs(list) do
-        if Covers(g, i, j) and Covers(g, i + di, j + dj) then
+    local ti, tj = i + di, j + dj
+    -- every grid that covers (i, j) is in its square's list, in order
+    local here = GridsAt(c, i, j)
+    for _, g in ipairs(here) do
+        if Covers(g, i, j) and Covers(g, ti, tj) then
             return Can(g, i - g.gx, j - g.gy, di, dj)
         end
     end
-    for _, g in ipairs(list) do
-        if Covers(g, i, j) or Covers(g, i + di, j + dj) then return true end
+    for _, g in ipairs(here) do
+        if Covers(g, i, j) then return true end
+    end
+    for _, g in ipairs(GridsAt(c, ti, tj)) do
+        if Covers(g, ti, tj) then return true end
     end
     return nil
 end
@@ -416,7 +447,7 @@ local function Graph(c, pause)
             g.near[sq] = list
         end
         list[#list + 1] = k
-        if pause and k % 2000 == 0 then pause() end
+        if pause and k % 500 == 0 then pause() end
     end
     g.n = n
     local m = #d.e / 9
@@ -427,7 +458,7 @@ local function Graph(c, pause)
         g.ea[e], g.eb[e], g.ec[e] = a, b, tonumber(d.e:sub(p + 7, p + 9), 36)
         local la, lb = g.adj[a], g.adj[b]
         la[#la + 1], lb[#lb + 1] = e, e
-        if pause and e % 3000 == 0 then pause() end
+        if pause and e % 500 == 0 then pause() end
     end
     g.m = m
     for k, s in pairs(d.p or {}) do
@@ -453,10 +484,11 @@ end
 
 -- The lines laid over the graph (walls, zone lines, roads), in grid units,
 -- each kept in the lookup squares it passes through.
-local function Lines(c, kind, cont)
-    local out = { list = {}, at = {} }
+local function Lines(c, kind, cont, pause)
+    local out = { list = {}, at = {}, seg = {} }
     for _, zone in ipairs(ns.ZONES) do
         if zone.continent == c then
+            if pause then pause() end
             local lines = kind == "walls" and ns.ZoneWalls(zone) or kind == "zonelines" and ns.ZoneLines(zone)
                 or kind == "ledges" and ns.ZoneLedges(zone) or ns.ZoneRoads(zone)
             for _, wall in ipairs(lines) do
@@ -498,6 +530,31 @@ local function Lines(c, kind, cont)
                             table.insert(out.at[key], item)
                         end
                     end
+                    -- and each piece on its own, in the squares its own box
+                    -- covers: two pieces that cross share the square the
+                    -- crossing is in, so a run asks only the pieces near it
+                    local function Piece(seg, a0, b0, a1, b1)
+                        for si = math.floor(a0 / CELL), math.floor(a1 / CELL) do
+                            for sj = math.floor(b0 / CELL), math.floor(b1 / CELL) do
+                                local key = si * 65536 + sj
+                                local list = out.seg[key]
+                                if not list then
+                                    list = {}
+                                    out.seg[key] = list
+                                end
+                                list[#list + 1] = seg
+                            end
+                        end
+                    end
+                    if item.circle then
+                        Piece({ circle = true, item[1], item[2], item[3], ach = item.ach, stamp = 0 }, i0, j0, i1, j1)
+                    else
+                        for k = 1, #item - 3, 2 do
+                            local ax, ay, bx, by = item[k], item[k + 1], item[k + 2], item[k + 3]
+                            Piece({ ax, ay, bx, by, ach = item.ach, stamp = 0 },
+                                math.min(ax, bx), math.min(ay, by), math.max(ax, bx), math.max(ay, by))
+                        end
+                    end
                 end
             end
         end
@@ -507,18 +564,44 @@ end
 
 -- Does the run p-q (grid units) cross a line of `set` (only zone `ach`'s,
 -- when given)?
+--
+-- These run for every link of a continent's graph while it is read, so they
+-- make no tables: a piece in several squares is asked once, by a stamp, and
+-- the crossing test is written out in line (Crosses, without its closure).
+local stamp = 0
+local floor, min, max = math.floor, math.min, math.max
+
+-- Does piece s (a straight one) cross the run p-q?
+local function PieceCrosses(s, pi, pj, qi, qj)
+    local ax, ay, bx, by = s[1], s[2], s[3], s[4]
+    -- boxes apart: no crossing (the test below would say the same)
+    if max(ax, bx) < min(pi, qi) or min(ax, bx) > max(pi, qi)
+        or max(ay, by) < min(pj, qj) or min(ay, by) > max(pj, qj) then return false end
+    local dx, dy = bx - ax, by - ay
+    local d1 = dx * (pj - ay) - dy * (pi - ax)
+    local d2 = dx * (qj - ay) - dy * (qi - ax)
+    if (d1 > 0) == (d2 > 0) then return false end
+    local ex, ey = qi - pi, qj - pj
+    local d3 = ex * (ay - pj) - ey * (ax - pi)
+    local d4 = ex * (by - pj) - ey * (bx - pi)
+    return (d3 > 0) ~= (d4 > 0)
+end
+
 local function Hits(set, pi, pj, qi, qj, ach)
-    local seen = {}
-    for si = math.floor(math.min(pi, qi) / CELL), math.floor(math.max(pi, qi) / CELL) do
-        for sj = math.floor(math.min(pj, qj) / CELL), math.floor(math.max(pj, qj) / CELL) do
-            for _, w in ipairs(set.at[si * 65536 + sj] or {}) do
-                if not seen[w] and (not ach or w.ach == ach) then
-                    seen[w] = true
-                    if w.circle then
-                        if Enters(pi, pj, qi, qj, w[1], w[2], w[3], w[3]) then return true end
-                    else
-                        for k = 1, #w - 3, 2 do
-                            if Crosses(pi, pj, qi, qj, w[k], w[k + 1], w[k + 2], w[k + 3]) then return true end
+    stamp = stamp + 1
+    local segs = set.seg
+    for si = floor(min(pi, qi) / CELL), floor(max(pi, qi) / CELL) do
+        for sj = floor(min(pj, qj) / CELL), floor(max(pj, qj) / CELL) do
+            local list = segs[si * 65536 + sj]
+            if list then
+                for n = 1, #list do
+                    local s = list[n]
+                    if s.stamp ~= stamp and (not ach or s.ach == ach) then
+                        s.stamp = stamp
+                        if s.circle then
+                            if Enters(pi, pj, qi, qj, s[1], s[2], s[3], s[3]) then return true end
+                        elseif PieceCrosses(s, pi, pj, qi, qj) then
+                            return true
                         end
                     end
                 end
@@ -528,18 +611,52 @@ local function Hits(set, pi, pj, qi, qj, ach)
     return false
 end
 
+-- Every zone whose lines of `set` the run p-q crosses, added to `out` (made
+-- when first needed); returns out. The same as asking Hits zone by zone.
+local function HitZones(set, pi, pj, qi, qj, out)
+    stamp = stamp + 1
+    local segs = set.seg
+    for si = floor(min(pi, qi) / CELL), floor(max(pi, qi) / CELL) do
+        for sj = floor(min(pj, qj) / CELL), floor(max(pj, qj) / CELL) do
+            local list = segs[si * 65536 + sj]
+            if list then
+                for n = 1, #list do
+                    local s = list[n]
+                    if s.stamp ~= stamp and not (out and out[s.ach]) then
+                        s.stamp = stamp
+                        local hit
+                        if s.circle then
+                            hit = Enters(pi, pj, qi, qj, s[1], s[2], s[3], s[3])
+                        else
+                            hit = PieceCrosses(s, pi, pj, qi, qj)
+                        end
+                        if hit then
+                            out = out or {}
+                            out[s.ach] = true
+                        end
+                    end
+                end
+            end
+        end
+    end
+    return out
+end
+
 -- Does the run p-q (grid units) climb a ledge of `set`: cross one from its
 -- low side (right of the way it was drawn) to its high side?
 local function Climbs(set, pi, pj, qi, qj)
-    local seen = {}
-    for si = math.floor(math.min(pi, qi) / CELL), math.floor(math.max(pi, qi) / CELL) do
-        for sj = math.floor(math.min(pj, qj) / CELL), math.floor(math.max(pj, qj) / CELL) do
-            for _, w in ipairs(set.at[si * 65536 + sj] or {}) do
-                if not seen[w] and not w.circle then
-                    seen[w] = true
-                    for k = 1, #w - 3, 2 do
-                        local ax, ay, bx, by = w[k], w[k + 1], w[k + 2], w[k + 3]
-                        if Crosses(pi, pj, qi, qj, ax, ay, bx, by) then
+    stamp = stamp + 1
+    local segs = set.seg
+    for si = floor(min(pi, qi) / CELL), floor(max(pi, qi) / CELL) do
+        for sj = floor(min(pj, qj) / CELL), floor(max(pj, qj) / CELL) do
+            local list = segs[si * 65536 + sj]
+            if list then
+                for n = 1, #list do
+                    local s = list[n]
+                    if s.stamp ~= stamp and not s.circle then
+                        s.stamp = stamp
+                        if PieceCrosses(s, pi, pj, qi, qj) then
+                            local ax, ay, bx, by = s[1], s[2], s[3], s[4]
                             -- p on the right of a->b: the low side
                             if (bx - ax) * (pj - ay) - (by - ay) * (pi - ax) > 0 then return true end
                         end
@@ -579,8 +696,18 @@ local function Overlay(c, pause)
     local g = Graph(c, pause)
     if not g then return nil end
     local cont = g.cont
-    ov = { walls = Lines(c, "walls", cont), zonelines = Lines(c, "zonelines", cont),
-           ledges = Lines(c, "ledges", cont), cut = {}, local_ = {}, upA = {}, upB = {},
+    -- each zone's grid decoded now, a zone at a time, rather than all at
+    -- once the first time a step is tested
+    if pause then
+        for _, zone in ipairs(ns.ZONES) do
+            if zone.continent == c then
+                ns.Grid(zone)
+                pause()
+            end
+        end
+    end
+    ov = { walls = Lines(c, "walls", cont, pause), zonelines = Lines(c, "zonelines", cont, pause),
+           ledges = Lines(c, "ledges", cont, pause), cut = {}, local_ = {}, upA = {}, upB = {},
            x = {}, y = {}, i = {}, j = {}, links = {}, near = {}, n = g.n }
     local walls, zl, ledges = ov.walls, ov.zonelines, ov.ledges
     local zlZones = {}
@@ -600,18 +727,19 @@ local function Overlay(c, pause)
                 if ov.upA[e] and ov.upB[e] then ov.cut[e] = true end
             end
             if not ov.cut[e] and #zl.list > 0 then
-                for ach in pairs(zlZones) do
-                    if RunHits(zl, pts, ach) then
-                        ov.local_[e] = ov.local_[e] or {}
-                        ov.local_[e][ach] = true
-                    end
+                -- every zone whose lines it crosses, in one pass
+                local hit
+                for k = 1, #pts - 1 do
+                    hit = HitZones(zl, pts[k].i, pts[k].j, pts[k + 1].i, pts[k + 1].j, hit)
                 end
+                if hit then ov.local_[e] = hit end
             end
-            if pause and e % 1500 == 0 then pause() end
+            -- often: a few links can take a millisecond near many lines
+            if pause and e % 25 == 0 then pause() end
         end
     end
     -- drawn roads: their own waypoints, linked along and to the graph
-    local roads = Lines(c, "roads", cont)
+    local roads = Lines(c, "roads", cont, pause)
     local function Add(i, j)
         local k = ov.n + 1
         ov.n = k
@@ -626,14 +754,7 @@ local function Overlay(c, pause)
     -- the zones whose zone lines the straight run between two points
     -- crosses ({ [ach] = true }), or nil: kept out of paths in those zones
     local function ZoneLinesHit(ai, aj, bi, bj)
-        local out
-        for ach in pairs(zlZones) do
-            if Hits(zl, ai, aj, bi, bj, ach) then
-                out = out or {}
-                out[ach] = true
-            end
-        end
-        return out
+        return HitZones(zl, ai, aj, bi, bj, nil)
     end
     -- Join two waypoints by a straight run, each way it may be walked: never
     -- across a wall, never up a ledge. Along a drawn road (`road`) both are
@@ -682,6 +803,7 @@ local function Overlay(c, pause)
                         Link(k, w, d * NODE)
                     end
                 end
+                if pause then pause() end
             end
         end
         if pause then pause() end
