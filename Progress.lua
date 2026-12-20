@@ -16,12 +16,21 @@
 -- criteria can't be read. A map with nothing uncovered gives back no list
 -- at all, which is "none", not "unknown".
 --
+-- A few areas the redrawn map has no piece for at all, though the client's
+-- tables still name one (Grim Batol's is the old Cataclysm art): the map
+-- never shows them uncovered, so for those the criterion alone answers.
+--
 -- Answers are cached until something that could change them happens
 -- (ns.ProgressChanged in Core.lua).
 
 local _, ns = ...
 
 local cache = {}
+
+-- By criteria ID: areas the map can't show (see the top).
+local NO_MAP_PIECE = {
+    [1276] = true, -- Grim Batol, Wetlands
+}
 
 function ns.InvalidateProgress()
     cache = {}
@@ -117,7 +126,7 @@ function ns.ZoneState(zone)
         end
         for i, node in ipairs(zone.nodes) do
             local onMap
-            if art and node.ox then onMap = art[node.ox .. ":" .. node.oy] == true end
+            if art and node.ox and not NO_MAP_PIECE[node.criteria] then onMap = art[node.ox .. ":" .. node.oy] == true end
             local c = not node.mapOnly and (byID[node.criteria] or byID["o" .. tostring(node.overlay)]
                 or byName[Key(node.name)]) or nil
             if c then
